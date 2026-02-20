@@ -1,0 +1,31 @@
+type: vertical-stack
+cards:
+  - type: entities
+    title: Réveil Arc Reactor
+    entities:
+      - entity: input_number.alarm_hour
+        name: Heure
+      - entity: input_number.alarm_minute
+        name: Minutes
+      - entity: input_boolean.alarm_enabled
+        name: Activer le réveil
+
+  - type: gauge
+    entity: input_number.alarm_hour
+    min: 0
+    max: 23
+    name: Heure (HUD)
+    severity:
+      green: 7
+      yellow: 12
+      red: 18
+
+  - type: gauge
+    entity: input_number.alarm_minute
+    min: 0
+    max: 59
+    name: Minutes (HUD)
+    severity:
+      green: 15
+      yellow: 30
+      red: 45

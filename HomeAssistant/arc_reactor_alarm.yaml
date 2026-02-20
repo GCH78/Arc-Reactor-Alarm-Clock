@@ -1,0 +1,49 @@
+blueprint:
+  name: Réveil Arc Reactor ESP32
+  description: Contrôle complet du réveil (Heure + Minute + Activation)
+  domain: automation
+  input:
+    entity_hour:
+      name: Heure (input_number)
+      selector:
+        entity:
+          domain: input_number
+    entity_minute:
+      name: Minute (input_number)
+      selector:
+        entity:
+          domain: input_number
+    entity_enable:
+      name: Réveil actif (input_boolean)
+      selector:
+        entity:
+          domain: input_boolean
+
+trigger:
+  - platform: state
+    entity_id: !input entity_hour
+  - platform: state
+    entity_id: !input entity_minute
+  - platform: state
+    entity_id: !input entity_enable
+
+action:
+  - choose:
+      - conditions: "{{ trigger.entity_id == (entity_hour) }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "home/alarm_clock/alarm_hour"
+              payload_template: "{{ states(entity_hour) }}"
+      - conditions: "{{ trigger.entity_id == (entity_minute) }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "home/alarm_clock/alarm_minute"
+              payload_template: "{{ states(entity_minute) }}"
+      - conditions: "{{ trigger.entity_id == (entity_enable) }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "home/alarm_clock/enable"
+              payload_template: "{{ states(entity_enable) }}"
