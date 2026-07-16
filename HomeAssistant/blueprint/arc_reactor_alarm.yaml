@@ -1,0 +1,142 @@
+blueprint:
+  name: Arc Reactor Alarm Clock
+  description: >
+    Control an ESP32-based \"Arc Reactor\" alarm clock with NeoPixel sunrise effects via MQTT.
+
+    ### Features
+    * Set alarm hour and minute from Home Assistant number helpers
+    * Enable/disable the alarm
+    * Configure timezone
+    * Dismiss triggered alarms
+    * Monitor alarm state (triggered/idle)
+    * View device uptime and signal strength
+
+  domain: automation
+  input:
+    alarm_hour_entity:
+      name: Alarm Hour Entity
+      description: The number entity controlling the alarm hour (0-23).
+      default:
+        entity_id: number.arc_reactor_alarm_clock_alarm_hour
+      selector:
+        entity:
+          domain: number
+
+    alarm_minute_entity:
+      name: Alarm Minute Entity
+      description: The number entity controlling the alarm minute (0-59).
+      default:
+        entity_id: number.arc_reactor_alarm_clock_alarm_minute
+      selector:
+        entity:
+          domain: number
+
+    alarm_enable_entity:
+      name: Alarm Enable Entity
+      description: The switch entity to enable/disable the alarm.
+      default:
+        entity_id: switch.arc_reactor_alarm_clock_alarm_enabled
+      selector:
+        entity:
+          domain: switch
+
+    timezone_entity:
+      name: Timezone Entity
+      description: The text entity for the POSIX timezone string.
+      default:
+        entity_id: text.arc_reactor_alarm_clock_timezone
+      selector:
+        entity:
+          domain: text
+
+    alarm_state_entity:
+      name: Alarm Triggered State
+      description: Binary sensor that is ON when the alarm has triggered.
+      default:
+        entity_id: binary_sensor.arc_reactor_alarm_clock_alarm_triggered
+      selector:
+        entity:
+          domain: binary_sensor
+
+    dismiss_button_entity:
+      name: Dismiss Button
+      description: Button to programmatically dismiss a triggered alarm.
+      default:
+        entity_id: button.arc_reactor_alarm_clock_dismiss_alarm
+      selector:
+        entity:
+          domain: button
+
+  source_url: https://github.com/GCH78/Arc-Reactor-Alarm-Clock/blob/main/HomeAssistant/blueprint/arc_reactor_alarm.yaml
+
+mode: restart
+
+trigger:
+  - platform: state
+    entity_id: !input alarm_hour_entity
+    id: hour_changed
+  - platform: state
+    entity_id: !input alarm_minute_entity
+    id: minute_changed
+  - platform: state
+    entity_id: !input alarm_enable_entity
+    id: enable_toggled
+  - platform: state
+    entity_id: !input timezone_entity
+    id: tz_changed
+  - platform: state
+    entity_id: !input alarm_state_entity
+    to: "on"
+    id: alarm_triggered
+
+action:
+  - choose:
+      - conditions: "{{ trigger.id == 'hour_changed' }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: home/alarm_clock/alarm_hour
+              payload: "{{ states(alarm_hour_entity) }}"
+          - service: persistent_notification.create
+            data_template:
+              title: "Arc Reactor Clock"
+              message: "Alarm hour set to {{ states(alarm_hour_entity) }}."
+
+      - conditions: "{{ trigger.id == 'minute_changed' }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: home/alarm_clock/alarm_minute
+              payload: "{{ states(alarm_minute_entity) }}"
+          - service: persistent_notification.create
+            data_template:
+              title: "Arc Reactor Clock"
+              message: "Alarm minute set to {{ states(alarm_minute_entity) }}."
+
+      - conditions: "{{ trigger.id == 'enable_toggled' }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: home/alarm_clock/enable
+              payload: >-
+                {% if is_state(enable_entity, 'on') %}on{% else %}off{% endif %}
+
+      - conditions: "{{ trigger.id == 'tz_changed' }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: home/alarm_clock/timezone
+              payload: "{{ states(timezone_entity) }}"
+
+      - conditions: "{{ trigger.id == 'alarm_triggered' }}"
+        sequence:
+          - service: persistent_notification.create
+            data:
+              title: "Arc Reactor Alarm Clock"
+              message: "⚡ Your alarm has triggered!"
+
+variables:
+  enable_entity: !input alarm_enable_entity
+  alarm_hour_entity: !input alarm_hour_entity
+  alarm_minute_entity: !input alarm_minute_entity
+  timezone_entity: !input timezone_entity
