@@ -10,6 +10,12 @@
 #include <Adafruit_NeoPixel.h>
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
+#include <Preferences.h>
+#include <math.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846f
+#endif
 
 // -------- WIFI --------
 const char* DEFAULT_WIFI_SSID = "YOUR_WIFI_SSID";
@@ -24,9 +30,13 @@ WiFiServer portalServer(80);
 #define OTA_DEVICE_NAME "arc-reactor-clock"
 
 // -------- MQTT --------
-const char* DEFAULT_MQTT_SERVER = "192.168.1.100";
+const char* DEFAULT_MQTT_SERVER = "192.168.68.75";
 char mqttServer[64] = "";
 int MQTT_PORT = 1883;
+const char* DEFAULT_MQTT_USER = "mqtt_user";
+const char* DEFAULT_MQTT_PASSWORD = "MySecureMQTTPassword";
+char mqttUser[64] = "";
+char mqttPassword[64] = "";
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
 
@@ -62,7 +72,7 @@ void IRAM_ATTR onButtonPress() {
 
 // -------- NON-BLOCKING TIMING --------
 unsigned long lastLoopTime = 0;
-const unsigned long LOOP_INTERVAL = 500;
+const unsigned long LOOP_INTERVAL = 250;
 
 unsigned long lastTelemetrySend = 0;
 const unsigned long TELEMETRY_INTERVAL = 10000;
@@ -106,7 +116,7 @@ h1{color:#60b0ff}input{padding:8px;margin:5px;width:200px;border-radius:4px;bord
 button{background:#3a8eff;color:#fff;padding:10px 20px;border:none;border-radius:4px;margin-top:10px;cursor:pointer}
 </style></head><body>
 <h1>Arc Reactor Clock</h1><p>Configure WiFi</p>
-<form method="post" action="/save">SSID:<br><input name="ssid"><br>Password:<br><input name="pass" type="password"><br>MQTT Server:<br><input name="mqtt"><br><button type="submit">Save &amp; Reboot</button></form>
+<form method="post" action="/save">SSID:<br><input name="ssid"><br>Password:<br><input name="pass" type="password"><br>MQTT Server:<br><input name="mqtt"><br>MQTT User:<br><input name="mqttUser"><br>MQTT Password:<br><input name="mqttPass" type="password"><br><button type="submit">Save &amp; Reboot</button></form>
 </body></html>
 )rawliteral";
 
@@ -133,31 +143,59 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 
 // ******************************************************
-// MQTT RECONNECT WITH EXPONENTIAL BACKOFF
+// MQTT RECONNECT WITH EXPONENTIAL BACKOFF (non-blocking)
 // ******************************************************
+static unsigned long mqttReconnectTimeout = 0;
+static int mqttRetryCount = 0;
+static bool mqttGaveUp = false;
+
 void reconnectMQTT() {
-  unsigned long delayMs = min(MQTT_RECONNECT_BASE_DELAY * (1UL << mqttReconnectAttempt), MQTT_RECONNECT_MAX_DELAY);
-  mqttReconnectAttempt++;
+  if (mqtt.connected()) return;
+  unsigned long now = millis();
 
-  Serial.printf("MQTT reconnect attempt %lu (delay: %lums)\n", mqttReconnectAttempt, delayMs);
-
-  bool connected = false;
-  for (int retry = 0; retry < 3 && !connected; retry++) {
-    if (mqtt.connect(DEVICE_NAME)) {
-      mqtt.subscribe(TOPIC_ALARM_HOUR);
-      mqtt.subscribe(TOPIC_ALARM_MINUTE);
-      mqtt.subscribe(TOPIC_ENABLE);
-      mqtt.subscribe(TOPIC_TIMEZONE);
-      mqtt.subscribe(TOPIC_DISMISS);
-      connected = true;
-      mqttReconnectAttempt = 0;
-    } else {
-      if (retry < 2) delay(500);
+  // After giving up, try once per minute silently
+  if (mqttGaveUp) {
+    if (now - mqttReconnectTimeout >= 60000) {
+      mqttReconnectTimeout = now;
+      if (mqtt.connect(DEVICE_NAME, mqttUser, mqttPassword)) {
+        mqtt.subscribe(TOPIC_ALARM_HOUR);
+        mqtt.subscribe(TOPIC_ALARM_MINUTE);
+        mqtt.subscribe(TOPIC_ENABLE);
+        mqtt.subscribe(TOPIC_TIMEZONE);
+        mqtt.subscribe(TOPIC_DISMISS);
+        mqttRetryCount = 0;
+        mqttReconnectAttempt = 0;
+        mqttGaveUp = false;
+      }
     }
+    return;
   }
 
-  if (!connected) {
-    delay(delayMs);
+  // Wait until backoff delay has elapsed since last attempt
+  if (now - mqttReconnectTimeout < MQTT_RECONNECT_BASE_DELAY) return;
+
+  mqttRetryCount++;
+  Serial.printf("MQTT reconnect attempt %lu\n", mqttRetryCount);
+
+  if (mqtt.connect(DEVICE_NAME, mqttUser, mqttPassword)) {
+    mqtt.subscribe(TOPIC_ALARM_HOUR);
+    mqtt.subscribe(TOPIC_ALARM_MINUTE);
+    mqtt.subscribe(TOPIC_ENABLE);
+    mqtt.subscribe(TOPIC_TIMEZONE);
+    mqtt.subscribe(TOPIC_DISMISS);
+    mqttRetryCount = 0;
+    mqttReconnectAttempt = 0;
+  } else {
+    // Compute exponential backoff for next attempt (1s → 30s max)
+    unsigned long delayMs = min(MQTT_RECONNECT_BASE_DELAY * (1UL << mqttReconnectAttempt), MQTT_RECONNECT_MAX_DELAY);
+    mqttReconnectTimeout = now + delayMs;
+    mqttReconnectAttempt++;
+
+    // Stop retrying after 60 attempts — keep clock working without MQTT
+    if (mqttRetryCount >= 60) {
+      Serial.println("MQTT: giving up after 60 attempts. Clock will run without MQTT.");
+      mqttGaveUp = true;
+    }
   }
 }
 
@@ -166,22 +204,22 @@ void reconnectMQTT() {
 // ******************************************************
 void publishDiscovery() {
   const char* discHourCfg = "{\"name\":\"Alarm Hour\",\"unique_id\":\"arc_alarm_hour\",\"stat_t\":\"home/alarm_clock/state/hour\",\"cmd_t\":\"home/alarm_clock/alarm_hour\",\"min\":0,\"max\":23,\"mode\":\"auto\"}";
-  mqtt.publish((String(DISC_PREFIX) "/number/arc_reactor_alarm/alarm_hour/config").c_str(), discHourCfg, true);
+  mqtt.publish((String(DISC_PREFIX) + "/number/arc_reactor_alarm/alarm_hour/config").c_str(), discHourCfg, true);
 
   const char* discMinuteCfg = "{\"name\":\"Alarm Minute\",\"unique_id\":\"arc_alarm_minute\",\"stat_t\":\"home/alarm_clock/state/minute\",\"cmd_t\":\"home/alarm_clock/alarm_minute\",\"min\":0,\"max\":59,\"mode\":\"auto\"}";
-  mqtt.publish((String(DISC_PREFIX) "/number/arc_reactor_alarm/alarm_minute/config").c_str(), discMinuteCfg, true);
+  mqtt.publish((String(DISC_PREFIX) + "/number/arc_reactor_alarm/alarm_minute/config").c_str(), discMinuteCfg, true);
 
   const char* discSwitchCfg = "{\"name\":\"Alarm Enabled\",\"unique_id\":\"arc_alarm_enabled\",\"stat_t\":\"home/alarm_clock/state/enabled\",\"cmd_t\":\"home/alarm_clock/enable\",\"payload_on\":\"on\",\"payload_off\":\"off\"}";
-  mqtt.publish((String(DISC_PREFIX) "/switch/arc_reactor_alarm/enable/config").c_str(), discSwitchCfg, true);
+  mqtt.publish((String(DISC_PREFIX) + "/switch/arc_reactor_alarm/enable/config").c_str(), discSwitchCfg, true);
 
   const char* discTimezoneCfg = "{\"name\":\"Timezone\",\"unique_id\":\"arc_timezone\",\"stat_t\":\"home/alarm_clock/state/timezone\",\"cmd_t\":\"home/alarm_clock/timezone\"}";
-  mqtt.publish((String(DISC_PREFIX) "/text/arc_reactor_alarm/timezone/config").c_str(), discTimezoneCfg, true);
+  mqtt.publish((String(DISC_PREFIX) + "/text/arc_reactor_alarm/timezone/config").c_str(), discTimezoneCfg, true);
 
   const char* discAlarmStateCfg = "{\"name\":\"Alarm Triggered\",\"unique_id\":\"arc_alarm_triggered\",\"stat_t\":\"home/alarm_clock/state/alarm_triggered\",\"payload_on\":\"true\",\"payload_off\":\"false\"}";
-  mqtt.publish((String(DISC_PREFIX) "/binary_sensor/arc_reactor_alarm/alarm_state/config").c_str(), discAlarmStateCfg, true);
+  mqtt.publish((String(DISC_PREFIX) + "/binary_sensor/arc_reactor_alarm/alarm_state/config").c_str(), discAlarmStateCfg, true);
 
   const char* discDismissCfg = "{\"name\":\"Dismiss Alarm\",\"unique_id\":\"arc_dismiss\",\"cmd_t\":\"home/alarm_clock/dismiss\",\"payload_press\":\"dismiss\"}";
-  mqtt.publish((String(DISC_PREFIX) "/button/arc_reactor_alarm/dismiss/config").c_str(), discDismissCfg, true);
+  mqtt.publish((String(DISC_PREFIX) + "/button/arc_reactor_alarm/dismiss/config").c_str(), discDismissCfg, true);
 
   Serial.println("MQTT discovery configs published");
 }
@@ -227,23 +265,188 @@ void idleGlow() {
 }
 
 // ******************************************************
-// DRAW CLOCK UI
+// ARC REACTOR CLOCK UI — flicker-free, Iron Man themed
 // ******************************************************
-void drawClock(struct tm& ti) {
-  tft.fillScreen(TFT_BLACK);
 
-  char timeStr[8];
-  sprintf(timeStr, "%02d:%02d", ti.tm_hour, ti.tm_min);
-  tft.setTextColor(TFT_WHITE);
-  tft.setTextSize(4);
-  tft.setCursor(60, 180);
-  tft.print(timeStr);
+#define CX 160        // Screen center X
+#define CY 120        // Screen center Y
+#define OUTER_R 85    // Outer ring radius
+#define INNER_R 35    // Inner reactor core radius
+#define MID_R   60    // Mid blade ring radius
 
-  char dateStr[16];
-  strftime(dateStr, sizeof(dateStr), "%d/%m/%Y", &ti);
+// Iron Man palette
+#define ARC_BG       0x3810    // Deep Red (#790d0d)
+#define ARC_CYAN     0x45F79   // Cyan-Blue (#8bd3fb)
+#define ARC_WHITE    0x0F8D    // Dim white for text bg erase
+#define ARC_METAL    0xFBC3A   // Gold (#beba46)
+#define ARC_RED      0x45F79   // Cyan-Blue (#8bd3fb) — alarm glow
+#define ARC_GREEN    0xFBE20   // Dark Gold (#bcb841) — armed status
+#define ARC_BLUE_DIM 0x3828    // Dark Red (#771414)
+
+static int prevHour = -1;
+static int prevMin = -1;
+static int prevSec = -1;
+static int prevDay = -1;
+static bool prevAlarmTriggered = false;
+static bool prevAlarmEnabled = false;
+
+// Draw static arc reactor face — called once on boot
+void drawReactorFace() {
+  tft.fillScreen(ARC_BG);
+
+  // Outer ring (thick cyan circle)
+  tft.drawCircle(CX, CY, OUTER_R, ARC_CYAN);
+  tft.drawCircle(CX, CY, OUTER_R - 3, ARC_CYAN);
+
+  // Inner core circle
+  tft.drawCircle(CX, CY, INNER_R, ARC_CYAN);
+  tft.fillCircle(CX, CY, INNER_R - 2, ARC_BLUE_DIM);
+
+  // 6 reactor blades radiating from center to mid ring
+  for (int i = 0; i < 6; i++) {
+    float angle = i * M_PI / 3.0 - M_PI / 2; // Start from top
+    float x1 = CX + cos(angle) * INNER_R;
+    float y1 = CY + sin(angle) * INNER_R;
+    float x2 = CX + cos(angle) * MID_R;
+    float y2 = CY + sin(angle) * MID_R;
+
+    // Blade body (thick line)
+    tft.drawLine(x1, y1, x2, y2, ARC_CYAN);
+    float perp = angle + M_PI / 2;
+    int bladeW = 4;
+    tft.drawLine(
+      CX + cos(angle) * INNER_R + cos(perp) * bladeW,
+      CY + sin(angle) * INNER_R + sin(perp) * bladeW,
+      CX + cos(angle) * MID_R + cos(perp) * bladeW,
+      CY + sin(angle) * MID_R + sin(perp) * bladeW,
+      ARC_BLUE_DIM);
+    tft.drawLine(
+      CX + cos(angle) * INNER_R - cos(perp) * bladeW,
+      CY + sin(angle) * INNER_R - sin(perp) * bladeW,
+      CX + cos(angle) * MID_R - cos(perp) * bladeW,
+      CY + sin(angle) * MID_R - sin(perp) * bladeW,
+      ARC_BLUE_DIM);
+  }
+
+  // Tick marks around outer ring (every 10 seconds = 36 ticks)
+  for (int i = 0; i < 60; i += 5) {
+    float angle = i * M_PI / 30.0 - M_PI / 2;
+    int rOuter = OUTER_R - 6;
+    int rInner = i % 15 == 0 ? OUTER_R - 16 : OUTER_R - 12; // Longer marks at 0,15,30,45
+    tft.drawLine(
+      CX + cos(angle) * rOuter, CY + sin(angle) * rOuter,
+      CX + cos(angle) * rInner, CY + sin(angle) * rInner,
+      i % 15 == 0 ? ARC_CYAN : ARC_METAL);
+  }
+
+  // Date label area (top center) — background box
+  tft.fillRect(80, 6, 160, 24, ARC_BG);
+  tft.setTextColor(ARC_METAL, ARC_BG);
   tft.setTextSize(2);
-  tft.setCursor(75, 220);
-  tft.print(dateStr);
+  tft.setCursor(130, 14);
+  tft.print("No Signal");
+
+  // Alarm status area (bottom center) — background box
+  tft.fillRect(80, 218, 160, 20, ARC_BG);
+}
+
+// Draw/update time in reactor core — region-based redraw
+void updateTimeDisplay(int hour, int min) {
+  char buf[9];
+  sprintf(buf, "%02d:%02d", hour, min);
+
+  // Erase old time with background
+  tft.fillRect(CX - 48, CY - 18, 96, 36, ARC_BLUE_DIM);
+
+  // Draw new time in cyan-white glow — centered in core
+  tft.setTextColor(ARC_CYAN, ARC_BLUE_DIM);
+  tft.setTextSize(4);
+  tft.setCursor(CX - 40, CY - 15);
+  tft.print(buf);
+}
+
+// Draw seconds dot orbiting between blades and inner ring — no text redraw
+void drawSecondsDot(int sec) {
+  float angle = sec * M_PI / 30.0 - M_PI / 2;
+  const int SEC_DOT_R = INNER_R + 18; // Radius 53 — clear of tick marks
+
+  // Clear previous second position (larger erase covers artifacts)
+  int prevAngle_sec = (sec > 0 ? sec - 1 : 59);
+  float pAng = prevAngle_sec * M_PI / 30.0 - M_PI / 2;
+  tft.fillCircle(
+    CX + cos(pAng) * SEC_DOT_R,
+    CY + sin(pAng) * SEC_DOT_R,
+    5, ARC_BG);
+
+  // Draw current second dot in bright cyan
+  tft.fillCircle(
+    CX + cos(angle) * SEC_DOT_R,
+    CY + sin(angle) * SEC_DOT_R,
+    3, ARC_CYAN);
+}
+
+// Update date at top — only on day change
+void updateDate(struct tm& ti) {
+  char buf[16];
+  strftime(buf, sizeof(buf), "%d/%m/%Y", &ti);
+
+  tft.fillRect(80, 6, 160, 24, ARC_BG);
+  tft.setTextColor(ARC_METAL, ARC_BG);
+  tft.setTextSize(2);
+  tft.setCursor(CX - 45, 14);
+  tft.print(buf);
+}
+
+// Update alarm status below reactor — only on state change
+void updateAlarmStatus() {
+  tft.fillRect(80, 218, 160, 20, ARC_BG);
+
+  if (alarmTriggered) {
+    // Red pulsing dot + "ALARM" text
+    tft.fillCircle(95, 228, 4, ARC_RED);
+    tft.setTextColor(ARC_RED, ARC_BG);
+    tft.setTextSize(2);
+    tft.setCursor(CX - 30, 226);
+    tft.print("ALARM!");
+  } else if (alarmEnabled) {
+    // Green dot + alarm time
+    tft.fillCircle(95, 228, 4, ARC_GREEN);
+    char buf[16];
+    sprintf(buf, "Alarm: %02d:%02d", alarmHour, alarmMinute);
+    tft.setTextColor(ARC_GREEN, ARC_BG);
+    tft.setTextSize(1);
+    tft.setCursor(CX - 48, 226);
+    tft.print(buf);
+  } else {
+    // Gray dot + "Off"
+    tft.fillCircle(95, 228, 4, ARC_METAL);
+    tft.setTextColor(ARC_METAL, ARC_BG);
+    tft.setTextSize(1);
+    tft.setCursor(CX - 12, 226);
+    tft.print("Off");
+  }
+}
+
+// Main draw function — called each loop tick
+void drawClock(struct tm& ti) {
+  bool timeChanged = (ti.tm_hour != prevHour || ti.tm_min != prevMin);
+  bool secChanged = (ti.tm_sec != prevSec);
+  bool dayChanged = (ti.tm_mday != prevDay);
+  bool alarmStateChanged = (alarmTriggered != prevAlarmTriggered || alarmEnabled != prevAlarmEnabled) || (prevHour < 0);
+
+  if (!timeChanged && !secChanged && !dayChanged && !alarmStateChanged) return;
+
+  if (timeChanged) updateTimeDisplay(ti.tm_hour, ti.tm_min);
+  if (secChanged) drawSecondsDot(ti.tm_sec);
+  if (dayChanged) updateDate(ti);
+  if (alarmStateChanged) updateAlarmStatus();
+
+  prevHour = ti.tm_hour;
+  prevMin = ti.tm_min;
+  prevSec = ti.tm_sec;
+  prevDay = ti.tm_mday;
+  prevAlarmTriggered = alarmTriggered;
+  prevAlarmEnabled = alarmEnabled;
 }
 
 // ******************************************************
@@ -298,26 +501,63 @@ void handlePortalRequest() {
   WiFiClient client = portalServer.available();
   if (!client) return;
 
-  String req = client.readStringUntil('\r');
+  String reqLine = client.readStringUntil('\n');
 
-  if (req.indexOf("POST /save") != -1) {
-    String ssidVal, passVal, mqttVal;
+  if (reqLine.indexOf("POST /save") != -1) {
+    int contentLen = 0;
+    String hline;
+    while ((hline = client.readStringUntil('\n')).length() > 1) {
+      if (hline.startsWith("Content-Length:")) {
+        contentLen = hline.substring(15).toInt();
+      }
+    }
 
-    int ssidStart = req.indexOf("&ssid=");
-    int ssidEnd = req.indexOf("&", ssidStart + 6);
-    ssidVal = req.substring(ssidStart + 6, ssidEnd);
+    Serial.printf("[PORTAL] Content-Length: %d\n", contentLen);
 
-    int passStart = req.indexOf("&pass=");
-    int passEnd = req.indexOf("&", passStart + 6);
-    passVal = req.substring(passStart + 6, passEnd);
+    String body;
+    for (int i = 0; i < contentLen && client.connected(); i++) {
+      while (!client.available() && client.connected()) delay(1);
+      if (client.available()) body += (char)client.read();
+    }
 
-    int mqttStart = req.indexOf("&mqtt=");
-    String remainder = req.substring(mqttStart + 6);
-    mqttVal = remainder.trim();
+    auto urlDecode = [](String& s) {
+      for (int i = 0; i < s.length(); i++) {
+        if (s.charAt(i) == '+' && i > 0 && i + 1 < s.length() && s[i - 1] != '=' && s[i + 1] != '=') {
+          s[i] = ' ';
+        } else if (s.charAt(i) == '%' && i + 2 < s.length()) {
+          int hi = s.charAt(i + 1), lo = s.charAt(i + 2);
+          auto hex = [](char c) -> char {
+            return isdigit(c) ? c - '0' : toupper(c) - 'A' + 10;
+          };
+          s[i] = (hex(hi) << 4) | hex(lo);
+          s.remove(i + 1, 2);
+        }
+      }
+    };
+
+    auto extractField = [&urlDecode](const String& body, const char* key) -> String {
+      int klen = strlen(key);
+      int start = body.indexOf(key);
+      if (start == -1) return "";
+      start += klen;
+      int end = body.indexOf('&', start);
+      String val = body.substring(start, end >= 0 ? end : body.length());
+      urlDecode(val);
+      return val;
+    };
+
+    String ssidVal = extractField(body, "ssid=");
+    String passVal = extractField(body, "pass=");
+    String mqttVal = extractField(body, "mqtt=");
+    String mqttUserVal = extractField(body, "mqttUser=");
+    String mqttPassVal = extractField(body, "mqttPass=");
 
     strncpy(wifiSsid, ssidVal.c_str(), sizeof(wifiSsid) - 1);
     strncpy(wifiPass, passVal.c_str(), sizeof(wifiPass) - 1);
     strncpy(mqttServer, mqttVal.c_str(), sizeof(mqttServer) - 1);
+    strncpy(mqttUser, mqttUserVal.c_str(), sizeof(mqttUser) - 1);
+    strncpy(mqttPassword, mqttPassVal.c_str(), sizeof(mqttPassword) - 1);
+    saveCredentials();
 
     client.println("HTTP/1.1 200 OK");
     client.println("Content-Type: text/html");
@@ -339,21 +579,98 @@ void handlePortalRequest() {
 
 void startPortal() {
   portalActive = true;
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP("ArcReactor-Setup", "");
+
+  // Full cleanup before AP mode to prevent DMA/SPI conflicts with TFT
+  WiFi.disconnect(true);
+  delay(500);
+  WiFi.mode(WIFI_OFF);
+  delay(200);
+  WiFi.mode(WIFI_AP);
+  delay(200);
+
+  WiFi.softAP("ArcReactor-Setup", NULL);
   portalServer.begin();
+
   Serial.printf("\n=== CAPTIVE PORTAL ACTIVE ===\n");
   Serial.printf("Connect to: ArcReactor-Setup\n");
-  Serial.printf("IP: %s\n", WiFi.softAPIP().toString().c_str());
+  char portalIP[16];
+  snprintf(portalIP, sizeof(portalIP), "%d.%d.%d.%d",
+    WiFi.softAPIP()[0], WiFi.softAPIP()[1], WiFi.softAPIP()[2], WiFi.softAPIP()[3]);
+  Serial.printf("IP: %s\n", portalIP);
+
+  drawReactorFace();
+  tft.fillRect(60, 95, 200, 58, ARC_BG);
+  tft.setTextColor(TFT_YELLOW, ARC_BG);
+  tft.setTextSize(2);
+  tft.setCursor(70, 107);
+  tft.print("WiFi Setup Mode");
+  tft.setCursor(90, 131);
+  tft.print("Connect to AP");
+
+  ring.setBrightness(50);
+  for (int i = 0; i < LED_COUNT; i++) ring.setPixelColor(i, ring.Color(255, 160, 40));
+  ring.show();
+}
+
+// ******************************************************
+// NVS CREDENTIAL STORAGE
+// ******************************************************
+Preferences prefs;
+
+void saveCredentials() {
+  if (strlen(wifiSsid) == 0 || strlen(wifiPass) == 0) {
+    Serial.println("[NVS] Skipping save — SSID or password is empty");
+    return;
+  }
+  prefs.begin("arcclock", false);
+  prefs.putString("ssid", wifiSsid);
+  prefs.putString("pass", wifiPass);
+  prefs.putString("mqtt", mqttServer);
+  prefs.putString("mqttUser", mqttUser);
+  prefs.putString("mqttPass", mqttPassword);
+  prefs.end();
+  Serial.printf("[NVS] Credentials saved — SSID: %s\n", wifiSsid);
+}
+
+void loadCredentials() {
+  prefs.begin("arcclock", true);
+  if (prefs.isKey("ssid")) {
+    prefs.getString("ssid", wifiSsid, sizeof(wifiSsid));
+    prefs.getString("pass", wifiPass, sizeof(wifiPass));
+    prefs.getString("mqtt", mqttServer, sizeof(mqttServer));
+    prefs.getString("mqttUser", mqttUser, sizeof(mqttUser));
+    prefs.getString("mqttPass", mqttPassword, sizeof(mqttPassword));
+    Serial.printf("[NVS] Loaded SSID: %s\n", wifiSsid);
+    if (strlen(wifiSsid) == 0) {
+      Serial.println("[NVS] Empty SSID in NVS — clearing and using defaults");
+      prefs.end();
+      prefs.begin("arcclock", false);
+      prefs.clear();
+      prefs.end();
+      strncpy(wifiSsid, DEFAULT_WIFI_SSID, sizeof(wifiSsid) - 1);
+      strncpy(wifiPass, DEFAULT_WIFI_PASS, sizeof(wifiPass) - 1);
+      strncpy(mqttServer, DEFAULT_MQTT_SERVER, sizeof(mqttServer) - 1);
+      strncpy(mqttUser, DEFAULT_MQTT_USER, sizeof(mqttUser) - 1);
+      strncpy(mqttPassword, DEFAULT_MQTT_PASSWORD, sizeof(mqttPassword) - 1);
+    }
+  } else {
+    strncpy(wifiSsid, DEFAULT_WIFI_SSID, sizeof(wifiSsid) - 1);
+    strncpy(wifiPass, DEFAULT_WIFI_PASS, sizeof(wifiPass) - 1);
+    strncpy(mqttServer, DEFAULT_MQTT_SERVER, sizeof(mqttServer) - 1);
+    strncpy(mqttUser, DEFAULT_MQTT_USER, sizeof(mqttUser) - 1);
+    strncpy(mqttPassword, DEFAULT_MQTT_PASSWORD, sizeof(mqttPassword) - 1);
+    Serial.println("[NVS] No saved credentials — using defaults");
+  }
+  prefs.end();
 }
 
 // ******************************************************
 // WIFI CONNECTION WITH TIMEOUT → FALLBACK TO PORTAL
 // ******************************************************
 void connectWifi() {
-  strncpy(wifiSsid, DEFAULT_WIFI_SSID, sizeof(wifiSsid) - 1);
-  strncpy(wifiPass, DEFAULT_WIFI_PASS, sizeof(wifiPass) - 1);
-  strncpy(mqttServer, DEFAULT_MQTT_SERVER, sizeof(mqttServer) - 1);
+  loadCredentials();
+
+  if (WiFi.status() == WL_CONNECTED) return;
 
   WiFi.begin(wifiSsid, wifiPass);
 
@@ -367,8 +684,60 @@ void connectWifi() {
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("WiFi connection failed — starting captive portal...");
     startPortal();
-  } else {
-    Serial.printf("Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+    return;
+  }
+
+  char ipBuf[16];
+  snprintf(ipBuf, sizeof(ipBuf), "%d.%d.%d.%d",
+    WiFi.localIP()[0], WiFi.localIP()[1], WiFi.localIP()[2], WiFi.localIP()[3]);
+  Serial.printf("Connected! IP: %s\n", ipBuf);
+}
+
+// ******************************************************
+// NON-BLOCKING WIFI CHECK (called from loop)
+// ******************************************************
+static unsigned long wifiConnectStart = 0;
+static bool wifiConnecting = false;
+
+void checkWifiConnection() {
+  if (!portalActive && WiFi.status() != WL_CONNECTED) {
+    if (!wifiConnecting) {
+      loadCredentials();
+      WiFi.begin(wifiSsid, wifiPass);
+      wifiConnectStart = millis();
+      wifiConnecting = true;
+      Serial.println("WiFi reconnecting...");
+
+      tft.fillRect(60, 100, 200, 48, ARC_BG);
+      tft.setTextColor(TFT_YELLOW, ARC_BG);
+      tft.setTextSize(2);
+      tft.setCursor(75, 112);
+      tft.print("Reconnecting...");
+      tft.setCursor(90, 136);
+      tft.print("WiFi lost");
+
+      ring.setBrightness(50);
+      for (int i = 0; i < LED_COUNT; i++) ring.setPixelColor(i, ring.Color(255, 160, 40));
+      ring.show();
+    }
+
+    if (millis() - wifiConnectStart >= 30000) {
+      wifiConnecting = false;
+      if (WiFi.status() != WL_CONNECTED) {
+        Serial.println("WiFi reconnect failed — starting captive portal...");
+        startPortal();
+      } else {
+        String ipStr = WiFi.localIP().toString();
+        Serial.printf("Connected! IP: %s\n", ipStr.c_str());
+        configTzTime(currentTimezone, NTP1);
+        drawReactorFace();
+        ring.setBrightness(10);
+        for (int i = 0; i < LED_COUNT; i++) ring.setPixelColor(i, ring.Color(100, 150, 255));
+        ring.show();
+      }
+    }
+  } else if (WiFi.status() == WL_CONNECTED) {
+    wifiConnecting = false;
   }
 }
 
@@ -381,9 +750,12 @@ void setup() {
   pinMode(ALARM_BUTTON_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(ALARM_BUTTON_PIN), onButtonPress, FALLING);
 
+  pinMode(21, OUTPUT);
+  digitalWrite(21, HIGH); // DollaTek backlight on GPIO21
+
   tft.init();
   tft.setRotation(1);
-  tft.fillScreen(TFT_BLACK);
+  drawReactorFace();
 
   ring.begin();
   ring.show();
@@ -396,7 +768,8 @@ void setup() {
     ArduinoOTA.onEnd([](){ Serial.println("\nOTA update complete"); });
     ArduinoOTA.onError([](ota_error_t e){ Serial.printf("OTA error: %d\n", e); });
     ArduinoOTA.begin();
-    MDNS.addService("tcp", "udp", OTA_PORT);
+    MDNS.begin(OTA_DEVICE_NAME);
+    MDNS.addService("_arduino", "_tcp", OTA_PORT);
 
     mqtt.setServer(mqttServer, MQTT_PORT);
     mqtt.setCallback(mqttCallback);
@@ -409,20 +782,16 @@ void setup() {
     tft.print("Connect to AP");
   }
 
-  configTzTime(currentTimezone, NTP1);
+  if (!portalActive) {
+    configTzTime(currentTimezone, NTP1);
+  }
 }
 
 // ******************************************************
 // LOOP (non-blocking)
 // ******************************************************
 void loop() {
-  if (!portalActive && WiFi.status() != WL_CONNECTED) {
-    if (millis() - lastWifiCheck >= WIFI_CHECK_INTERVAL) {
-      lastWifiCheck = millis();
-      Serial.println("WiFi disconnected, reconnecting...");
-      connectWifi();
-    }
-  }
+  checkWifiConnection();
 
   if (portalActive) {
     handlePortalRequest();
