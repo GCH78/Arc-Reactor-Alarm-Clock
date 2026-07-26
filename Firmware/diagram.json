@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "author": "GCH78",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-devkit-c-v4",
+      "id": "esp",
+      "top": -259.2,
+      "left": -110.36,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led-ring",
+      "id": "ring",
+      "top": 115.84,
+      "left": -37.21,
+      "attrs": { "pixels": "24" }
+    },
+    { "type": "wokwi-ili9341", "id": "tft", "top": 68, "left": -269.1, "attrs": {} },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn",
+      "top": -137.8,
+      "left": 57.6,
+      "attrs": { "color": "green" }
+    }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "esp:GND.2", "ring:GND", "black", [] ],
+    [ "esp:+5V", "ring:VCC", "red", [] ],
+    [ "esp:14", "ring:DIN", "yellow", [] ],
+    [ "esp:GND.1", "tft:GND", "black", [] ],
+    [ "esp:+5V", "tft:VCC", "red", [] ],
+    [ "esp:5", "tft:CS", "gray", [] ],
+    [ "esp:18", "tft:SCK", "gray", [] ],
+    [ "esp:23", "tft:MOSI", "gray", [] ],
+    [ "esp:16", "tft:DC", "gray", [] ],
+    [ "esp:4", "tft:RST", "gray", [] ],
+    [ "esp:GND.3", "btn:1.s", "black", [] ],
+    [ "btn:2.s", "esp:0", "green", [] ]
+  ],
+  "dependencies": {}
+}

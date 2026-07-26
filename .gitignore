@@ -1,0 +1,18 @@
+# Build artifacts
+*.o
+*.a
+*.elf
+test_runner
+
+# PlatformIO
+.build/*
+.env/
+.vscode/
+
+# Arduino IDE
+*.com.bak
+*.hex
+
+# OS
+.DS_Store
+Thumbs.db
