@@ -368,7 +368,7 @@ void updateTimeDisplay(int hour, int min) {
 // Draw seconds dot orbiting between blades and inner ring — no text redraw
 void drawSecondsDot(int sec) {
   float angle = sec * M_PI / 30.0 - M_PI / 2;
-  const int SEC_DOT_R = INNER_R + 18; // Radius 53 — clear of tick marks
+  const int SEC_DOT_R = INNER_R + 15; // Radius 50 — between inner ring (r=35) and mid blades (r=60)
 
   // Clear previous second position (larger erase covers artifacts)
   int prevAngle_sec = (sec > 0 ? sec - 1 : 59);

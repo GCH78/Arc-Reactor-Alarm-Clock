@@ -1,0 +1,34 @@
+[wokwi]
+version = 1
+fw = "firmware.bin"
+
+[board]
+type = "esp32-devkit-c-v4"
+
+[board.pins.0]
+name = "BUTTON"
+function = "input"
+
+[board.pins.2]
+name = "TFT_RST"
+function = "output"
+
+[board.pins.5]
+name = "TFT_CS"
+function = "output"
+
+[board.pins.14]
+name = "LED_DATA"
+function = "output"
+
+[board.pins.16]
+name = "TFT_DC"
+function = "output"
+
+[board.pins.18]
+name = "TFT_SCLK"
+function = "output"
+
+[board.pins.23]
+name = "TFT_MOSI"
+function = "output"
